@@ -1,4 +1,4 @@
-# GeoFS Multiplayer Auto-Follow Add-on
+# BETA GeoFS Multiplayer Auto-Follow Add-on
 
 A formation flying and multiplayer auto-follow add-on for **GeoFS**.
 
@@ -22,6 +22,9 @@ The add-on allows you to select another multiplayer player and automatically mai
 - 🎮 Uses GeoFS autopilot for heading, altitude, and speed control
 - 🔄 Automatic multiplayer player list refresh
 - 📊 Live status information showing distance, speed, range, and formation mode
+- ✋ Braking "B" faster decceleration  (*BETA*)
+- ⚖️ PID system (can be changed)       (*BETA*)
+-    Less overshoot                      (*BETA*)
 
 ## Formation Position
 
