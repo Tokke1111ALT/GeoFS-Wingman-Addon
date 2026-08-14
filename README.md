@@ -6,6 +6,11 @@ The add-on allows you to select another multiplayer player and automatically mai
 
 <img width="348" height="872" alt="image" src="https://github.com/user-attachments/assets/2e9a0388-892c-4040-a6d8-5ccb90ce636f" />
 
+
+
+> [!NOTE] 
+> Check out BETA
+
 ## Features
 
 - 🎯 Automatically follow another multiplayer player
