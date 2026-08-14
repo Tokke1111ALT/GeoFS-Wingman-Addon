@@ -1,5 +1,6 @@
 // ============================================
-// GeoFS Multiplayer Auto-Follow Script v1
+// GeoFS Multiplayer Auto-Follow Script V2
+// Advanced PID Tuning + Predictive Deceleration
 // ============================================
 
 (function() {
@@ -17,6 +18,7 @@
 
     let originalAfterBurnerValues = [];
     let afterBurnerBoosted = false;
+    let spoilersDeployed = false;
 
     // === SMOOTHING for the red dot ===
     let rawRelForward = 0;
@@ -26,6 +28,34 @@
     let smoothedRelRight = 0;
     let hasCurrentPos = false;
     const POS_SMOOTHING = 0.25;
+
+    let lastUpdateTime = Date.now();
+
+    // === PID Controllers ===
+    class PIDController {
+        constructor(kp, ki, kd) {
+            this.kp = kp;
+            this.ki = ki;
+            this.kd = kd;
+            this.integral = 0;
+            this.prevError = 0;
+            this.integralLimit = 50; // Anti-windup limit
+        }
+        compute(error, dt) {
+            this.integral += error * dt;
+            this.integral = Math.max(-this.integralLimit, Math.min(this.integralLimit, this.integral));
+            const derivative = (error - this.prevError) / Math.max(dt, 0.01);
+            this.prevError = error;
+            return (this.kp * error) + (this.ki * this.integral) + (this.kd * derivative);
+        }
+        reset() {
+            this.integral = 0;
+            this.prevError = 0;
+        }
+    }
+
+    const headingPID = new PIDController(0.05, 0.001, 0.03);   //change to ur liking (send me ur best values and the plane ur using @tokke_1111 on github this would help a lot ty)
+    const speedPID = new PIDController(0.4, 0.01, 0.1);
 
     // === UI ===
     function createUI() {
@@ -43,7 +73,7 @@
 
         panel.innerHTML = `
             <div style="font-weight:800; margin-bottom:10px; font-size:14px; color:#ff9f43; text-align:center; letter-spacing:1px;">
-                🎯 FOLLOW V17 FORMATION
+                🎯 FOLLOW V21 ADV PID
             </div>
             
             <div style="font-size:9px; color:#888; text-transform:uppercase; letter-spacing:1px; margin-bottom:4px;">Target Player</div>
@@ -76,7 +106,7 @@
                 <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; width:40px;">
                     <div style="font-size:10px; color:#4fc3f7; font-weight:bold;">▲</div>
                     <div style="font-size:8px; color:#888; margin-bottom:4px;">UP</div>
-                    <input type="range" id="mp-up-slider" min="-2000" max="2000" value="${offsetUp}" 
+                    <input type="range" id="mp-up-slider" min="-500" max="500" value="${offsetUp}" 
                         style="writing-mode: bt-lr; -webkit-appearance: slider-vertical; width:24px; height:150px; flex:1;">
                     <div style="font-size:8px; color:#888; margin-top:4px;">DOWN</div>
                     <div style="font-size:10px; color:#ff9800; font-weight:bold;">▼</div>
@@ -87,21 +117,15 @@
             <div style="display:flex; gap:6px; margin-bottom:10px;">
                 <div style="flex:1;">
                     <div style="font-size:8px; color:#888; margin-bottom:2px;">Back/Front (m)</div>
-                    <input type="number" id="mp-forward-input" value="${offsetForward}" step="10" style="
-                        width:100%; padding:4px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:11px;
-                    ">
+                    <input type="number" id="mp-forward-input" value="${offsetForward}" step="10" style="width:100%; padding:4px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:11px;">
                 </div>
                 <div style="flex:1;">
                     <div style="font-size:8px; color:#888; margin-bottom:2px;">Left/Right (m)</div>
-                    <input type="number" id="mp-right-input" value="${offsetRight}" step="10" style="
-                        width:100%; padding:4px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:11px;
-                    ">
+                    <input type="number" id="mp-right-input" value="${offsetRight}" step="10" style="width:100%; padding:4px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:11px;">
                 </div>
                 <div style="flex:1;">
                     <div style="font-size:8px; color:#888; margin-bottom:2px;">Altitude (m)</div>
-                    <input type="number" id="mp-up-input" value="${offsetUp}" step="50" style="
-                        width:100%; padding:4px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:11px;
-                    ">
+                    <input type="number" id="mp-up-input" value="${offsetUp}" step="10" style="width:100%; padding:4px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:11px;">
                 </div>
             </div>
 
@@ -110,14 +134,29 @@
             </div>
             <input type="range" id="mp-range-slider" min="100" max="3000" step="50" value="${targetRange}" style="width:100%; margin-bottom:4px;">
             <div style="font-size:9px; color:#888; margin-bottom:10px; font-style:italic;">
-                Out of range = AB x2 • In range = Smart Formation Logic
+                Out of range = AB x2 • In range = Predictive PID
             </div>
 
             <div style="margin-bottom:10px;">
                 <div style="font-size:9px; color:#888; margin-bottom:4px;">Manual speed (kts) [out of range]</div>
-                <input type="number" id="mp-speed-input" value="${manualSpeed}" style="
-                    width:100%; padding:6px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:12px;
-                ">
+                <input type="number" id="mp-speed-input" value="${manualSpeed}" style="width:100%; padding:6px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:12px;">
+            </div>
+
+            <!-- ADVANCED PID SETTINGS -->
+            <div id="mp-pid-toggle" style="cursor:pointer; text-align:center; margin-bottom:5px; padding:5px; background:#333; border-radius:4px; font-size:10px; color:#aaa;">⚙️ Advanced PID Settings</div>
+            <div id="mp-pid-panel" style="display:none; margin-bottom:10px; padding:8px; background:#222; border-radius:4px; border:1px solid #333;">
+                <div style="font-size:9px; color:#4fc3f7; margin-bottom:4px;">HEADING (Lateral)</div>
+                <div style="display:flex; gap:4px; margin-bottom:6px;">
+                    <div style="flex:1; text-align:center;">P<input type="number" id="mp-hP" value="0.05" step="0.01" style="width:100%; padding:4px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:10px;"></div>
+                    <div style="flex:1; text-align:center;">I<input type="number" id="mp-hI" value="0.001" step="0.001" style="width:100%; padding:4px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:10px;"></div>
+                    <div style="flex:1; text-align:center;">D<input type="number" id="mp-hD" value="0.02" step="0.01" style="width:100%; padding:4px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:10px;"></div>
+                </div>
+                <div style="font-size:9px; color:#ff9f43; margin-bottom:4px;">SPEED (Predictive)</div>
+                <div style="display:flex; gap:4px;">
+                    <div style="flex:1; text-align:center;">P<input type="number" id="mp-sP" value="0.5" step="0.1" style="width:100%; padding:4px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:10px;"></div>
+                    <div style="flex:1; text-align:center;">I<input type="number" id="mp-sI" value="0.01" step="0.01" style="width:100%; padding:4px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:10px;"></div>
+                    <div style="flex:1; text-align:center;">D<input type="number" id="mp-sD" value="0.1" step="0.1" style="width:100%; padding:4px; border-radius:4px; background:#333; color:#fff; border:1px solid #555; font-size:10px;"></div>
+                </div>
             </div>
 
             <button id="mp-toggle-btn" style="
@@ -145,6 +184,8 @@
         document.getElementById('mp-refresh-btn').addEventListener('click', populatePlayerList);
         document.getElementById('mp-target-select').addEventListener('change', (e) => {
             targetId = e.target.value === 'nearest' ? null : e.target.value;
+            headingPID.reset();
+            speedPID.reset();
         });
         document.getElementById('mp-speed-input').addEventListener('change', (e) => {
             manualSpeed = Math.max(0, parseInt(e.target.value) || 0);
@@ -167,11 +208,23 @@
             e.target.value = offsetRight;
         });
         document.getElementById('mp-up-input').addEventListener('change', (e) => {
-            offsetUp = Math.max(-2000, Math.min(2000, parseInt(e.target.value) || 0));
+            offsetUp = Math.max(-500, Math.min(500, parseInt(e.target.value) || 0));
             e.target.value = offsetUp;
             document.getElementById('mp-up-slider').value = offsetUp;
             document.getElementById('mp-up-label').textContent = offsetUp + 'm';
         });
+
+        // PID Toggles
+        document.getElementById('mp-pid-toggle').addEventListener('click', () => {
+            const p = document.getElementById('mp-pid-panel');
+            p.style.display = p.style.display === 'none' ? 'block' : 'none';
+        });
+        document.getElementById('mp-hP').addEventListener('change', e => headingPID.kp = parseFloat(e.target.value) || 0);
+        document.getElementById('mp-hI').addEventListener('change', e => headingPID.ki = parseFloat(e.target.value) || 0);
+        document.getElementById('mp-hD').addEventListener('change', e => headingPID.kd = parseFloat(e.target.value) || 0);
+        document.getElementById('mp-sP').addEventListener('change', e => speedPID.kp = parseFloat(e.target.value) || 0);
+        document.getElementById('mp-sI').addEventListener('change', e => speedPID.ki = parseFloat(e.target.value) || 0);
+        document.getElementById('mp-sD').addEventListener('change', e => speedPID.kd = parseFloat(e.target.value) || 0);
     }
 
     // === Canvas ===
@@ -296,7 +349,7 @@
         }
     }
 
-    // === Calculate relative position (for UI and Formation Logic) ===
+    // === Calculate relative position ===
     function updateMyRelativePosition(myPos, targetPos) {
         if (!myPos || !targetPos) { hasCurrentPos = false; return; }
         
@@ -405,14 +458,6 @@
         return Math.sqrt(ground*ground + altDiff*altDiff);
     }
 
-    function getBearing(from, to) {
-        const lat1 = from[0]*Math.PI/180, lat2 = to[0]*Math.PI/180;
-        const dLon = (to[1]-from[1])*Math.PI/180;
-        const y = Math.sin(dLon)*Math.cos(lat2);
-        const x = Math.cos(lat1)*Math.sin(lat2) - Math.sin(lat1)*Math.cos(lat2)*Math.cos(dLon);
-        return ((Math.atan2(y,x)*180/Math.PI)+360)%360;
-    }
-
     function findNearestPlayer() {
         const myPos = getMyPosition();
         const users = window.multiplayer.visibleUsers;
@@ -453,14 +498,42 @@
         } catch (e) {}
     }
 
+    // === SPOILERS / SPEEDBRAKES ===
+    function setSpoilers(state) {
+        if (state && !spoilersDeployed) {
+            try {
+                if (window.Mousetrap) window.Mousetrap.trigger('b');
+                else {
+                    const e = new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', keyCode: 66, which: 66 });
+                    document.dispatchEvent(e);
+                }
+            } catch(e) {}
+            spoilersDeployed = true;
+        } else if (!state && spoilersDeployed) {
+            try {
+                if (window.Mousetrap) window.Mousetrap.trigger('b');
+                else {
+                    const e = new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', keyCode: 66, which: 66 });
+                    document.dispatchEvent(e);
+                }
+            } catch(e) {}
+            spoilersDeployed = false;
+        }
+    }
+
     // === Formation Control Loop ===
     function updateFollow() {
+        const now = Date.now();
+        const dt = Math.min((now - lastUpdateTime) / 1000, 0.5); // Cap dt to prevent huge jumps
+        lastUpdateTime = now;
+
         let currentTargetId = targetId;
         if (!currentTargetId) {
             currentTargetId = findNearestPlayer();
             if (!currentTargetId) {
                 updateStatusBox("❌ No real players found.");
                 hasCurrentPos = false;
+                setSpoilers(false);
                 return;
             }
         }
@@ -471,6 +544,7 @@
         if (!myPos || !targetPos) {
             updateStatusBox("⚠️ Target lost...");
             hasCurrentPos = false;
+            setSpoilers(false);
             return;
         }
 
@@ -478,30 +552,41 @@
 
         const targetHeading = targetPos[3] || 0;
         let targetAltMeters = targetPos[2] || 0;
-        const targetSpeedKnots = Math.max(50, getTargetSpeed(currentTargetId)); // Min 50 to prevent stalling on the ground
+        const targetSpeedKnots = Math.max(50, getTargetSpeed(currentTargetId));
         const mySpeed = getMySpeed();
         if (targetAltMeters < 50) targetAltMeters = 50;
         
-        // === FORMATION LOGIC (No more 180-flips) ===
-        // Calculate error margin
-        const errF = offsetForward - rawRelForward; // Positive = I need to go forward, Negative = I need to fall back
-        const errR = offsetRight - rawRelRight;     // Positive = I need to go right, Negative = I need to go left
-        const errA = offsetUp - rawRelAlt;          // Altitude error
+        // === FORMATION LOGIC ===
+        const errF = offsetForward - rawRelForward; 
+        const errR = offsetRight - rawRelRight;     
         
         const distError = Math.sqrt(errF*errF + errR*errR);
         const myDistToGoal = getDistance(myPos, [targetPos[0], targetPos[1], targetPos[2] + offsetUp]);
         
-        // 1. HEADING LOGIC (Pure Pursuit with minimized error)
-        // NEVER fly more than 60 degrees from target trajectory.
-        let angleToGoal = Math.atan2(errR, errF) * 180 / Math.PI;
-        let maxTurn = 60; // Max 60 degrees deviation
-        let clampedAngle = Math.max(-maxTurn, Math.min(maxTurn, angleToGoal));
-        let desiredHeading = (targetHeading + clampedAngle + 360) % 360;
+        // 1. HEADING LOGIC (PID Driven)
+        let desiredHeading;
         let headingMode = "Formation Intercept";
         
-        // 2. SPEED LOGIC (BASED on front/behind Error)
+        let headingAdjust = headingPID.compute(errR, dt);
+        let maxTurn = 15; 
+        
+        if (errF < 0) {
+            // OVERSHOT! Limit turn drastically
+            maxTurn = 3; 
+            headingMode = "Overshot - Slow Drift";
+        } else {
+            if (distError < 200) maxTurn = 5;      
+            else if (distError < 500) maxTurn = 10; 
+            else maxTurn = 20;                     
+        }
+        
+        headingAdjust = Math.max(-maxTurn, Math.min(maxTurn, headingAdjust));
+        desiredHeading = (targetHeading + headingAdjust + 360) % 360;
+        
+        // 2. SPEED & SPOILER LOGIC (Predictive PID)
         let desiredSpeed;
         let speedModeText = "";
+        let needSpoilers = false;
         
         if (myDistToGoal > targetRange) {
             // Out of range: overtake 
@@ -509,32 +594,47 @@
             desiredSpeed = manualSpeed > 0 ? manualSpeed : Math.min(targetSpeedKnots + 200, 999);
             speedModeText = "🔥 AB x2 • Full power";
             headingMode = "On the way (Out of range)";
+            speedPID.reset();
         } else {
             setAfterBurnerMultiplier(1);
             
+            // Predictive Deceleration: 
+            // Calculate closure rate to anticipate overshoot
+            let mySpeedMs = mySpeed * 0.514;
+            let targetSpeedMs = targetSpeedKnots * 0.514;
+            let closureRateMs = mySpeedMs - targetSpeedMs; // Positive if we are faster
+            
+            // Look 5 seconds ahead. If we keep closing at this rate, where will we be?
+            let predictedErrF = errF - (closureRateMs * 5.0);
+            
+            // Use PID on the predicted error
+            let speedAdjust = speedPID.compute(predictedErrF, dt);
+            desiredSpeed = targetSpeedKnots + speedAdjust;
+            
+            // Clamp speeds
+            let maxSpeed = manualSpeed > 0 ? manualSpeed : 999;
+            desiredSpeed = Math.max(140, Math.min(maxSpeed, desiredSpeed));
+            
+            // SPOILER LOGIC: Deploy if we are going significantly faster than desired, or closing too fast
+            if (mySpeed > desiredSpeed + 10 && closureRateMs > 5) {
+                needSpoilers = true;
+                speedModeText = "Decelerating (Spoilers!)";
+            } else if (mySpeed > desiredSpeed + 5) {
+                speedModeText = "Decelerating";
+            } else {
+                speedModeText = "Stabilizing";
+            }
+            
             if (distError < 30) {
-                // Very close by: exact match
                 desiredSpeed = targetSpeedKnots;
                 speedModeText = "In formation • exact match";
                 headingMode = "Station Keeping";
-            } else {
-                // In range: Change speed based on errF
-                // If errF is negative (too far upfront), brake!
-                // If errF is positive (too far behind), accelerate!
-                let rangeRatio = distError / targetRange;
-                let cruiseSpeed = manualSpeed > 0 ? manualSpeed : Math.min(targetSpeedKnots + 100, 600);
-                let closeSpeed = targetSpeedKnots + (errF * 0.5); // 0.5 knots per meter of error
-                
-                desiredSpeed = (cruiseSpeed * rangeRatio) + (closeSpeed * (1 - rangeRatio));
-                
-                if (desiredSpeed < 140) desiredSpeed = 140;
-                if (desiredSpeed > 999) desiredSpeed = 999;
-                
-                if (errF < -30) speedModeText = "Decelerate (Target catching up)";
-                else if (errF > 30) speedModeText = "Accelerate (To position)";
-                else speedModeText = "Stabilize";
+                speedPID.reset();
             }
         }
+
+        // Apply Spoilers
+        setSpoilers(needSpoilers);
 
         // 3. ALTITUDE LOGIC
         const desiredAltFeet = (targetAltMeters + offsetUp) * 3.28084;
@@ -559,6 +659,7 @@
             const name = targetUser ? (targetUser.callsign || "Unknown") : "Unknown";
             const aircraft = targetUser ? (targetUser.aircraftName || "Unknown") : "Unknown";
             const abStatus = afterBurnerBoosted ? '<span style="color:#ff5722;font-weight:bold;">🔥 AB x2 ACTIVE</span>' : '<span style="color:#4caf50;">✈ AB normal</span>';
+            const spoilerStatus = spoilersDeployed ? '<span style="color:#e91e63;font-weight:bold;">✋ SPEEDBRAKES OUT</span>' : '<span style="color:#4caf50;">✋ Speedbrakes In</span>';
             const rangeStatus = myDistToGoal < targetRange 
                 ? '<span style="color:#4caf50">● IN RANGE</span>' 
                 : '<span style="color:#ff9800">○ OUT OF RANGE</span>';
@@ -580,10 +681,15 @@
                         <span>My speed:</span> 
                         <b>${Math.round(mySpeed)} kts</b>
                     </div>
+                    <div style="display:flex; justify-content:space-between; font-size:11px;">
+                        <span>Desired speed:</span> 
+                        <b style="color:#ffeb3b">${Math.round(desiredSpeed)} kts</b>
+                    </div>
                     
                     <div style="margin-top:6px; padding-top:6px; border-top:1px solid #444; font-size:11px;">
                         ${rangeStatus} <span style="color:#888;">(${targetRange}m)</span><br>
                         ${abStatus}<br>
+                        ${spoilerStatus}<br>
                         <span style="color:#4fc3f7;">📍 ${headingMode}</span><br>
                         <span style="color:#ffeb3b;">⚙️ ${speedModeText}</span>
                     </div>
@@ -601,7 +707,10 @@
             timer = null;
             stopCanvasLoop();
             setAfterBurnerMultiplier(1);
+            setSpoilers(false);
             hasCurrentPos = false;
+            headingPID.reset();
+            speedPID.reset();
             try { if (window.geofs.autopilot.on) window.geofs.autopilot.turnOff(); } catch(e) {}
             btn.textContent = "▶ Start Follow";
             btn.style.background = "#27ae60";
@@ -610,6 +719,9 @@
             const selectedTarget = select.value;
             targetId = (selectedTarget === 'nearest') ? null : selectedTarget;
             originalAfterBurnerValues = [];
+            headingPID.reset();
+            speedPID.reset();
+            lastUpdateTime = Date.now();
             btn.textContent = "⏹ Stop Follow";
             btn.style.background = "#c0392b";
             timer = setInterval(updateFollow, 100);
@@ -626,7 +738,7 @@
         createUI();
         populatePlayerList();
         setInterval(populatePlayerList, 5000);
-        console.log("%c[Follow V17] Formation Logic active!", "color:#ff9f43; font-weight:bold;");
+        console.log("%c[Follow V21] Advanced PID & Predictive Decel active!", "color:#ff9f43; font-weight:bold;");
     }
 
     if (window.__mpFollowCleanup) {
@@ -636,6 +748,7 @@
         if (timer) clearInterval(timer);
         stopCanvasLoop();
         setAfterBurnerMultiplier(1);
+        setSpoilers(false);
         const panel = document.getElementById('mp-follow-panel');
         if (panel) panel.remove();
     };
